@@ -3,8 +3,8 @@ import Dexie from 'dexie';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  db, exportBackup, importContentPack, initialProfile, rateCard, readLibrary, restoreBackup, saveNote,
-  seedBundledPack, setEntryMastered, setLessonProgress, sha256, startQuizSession,
+  completeLesson, db, exportBackup, importContentPack, initialProfile, rateCard, readLibrary, restoreBackup, saveNote,
+  satisfiesPack, seedBundledPack, setEntryMastered, setLessonProgress, sha256, SHOGAKUKAN_BOOK_ID, startQuizSession,
   startSession, submitAnswer, toggleFavorite, undoRestore, updateQuizSession,
 } from '../app/src/store';
 import type { ContentDataset, PackManifest } from '../app/src/types';
@@ -53,6 +53,34 @@ async function changeContentFile(file: Blob, remove: boolean) {
 beforeEach(async () => { await db.delete(); await db.open(); });
 afterEach(async () => { vi.unstubAllGlobals(); await db.delete(); });
 
+it.each([0, 2])('shows the dictionary first without replacing the textbook entry (member order %s)', async order => {
+  const secondaryBook = { id: 'red', title: '红宝书', filename: 'reference.pdf', pageCount: 3 };
+  const secondarySource = { id: 'red-page', bookId: secondaryBook.id, pdfPage: 1 };
+  const dictionaryBook = { id: SHOGAKUKAN_BOOK_ID, title: '小学馆词典', filename: 'START.ebz', pageCount: 41948 };
+  const dictionarySource = { id: 'eb-block-2', bookId: dictionaryBook.id, pdfPage: 2 };
+  const student = { ...dataset.entries[0], status: 'searchable' as const, meaning: '教材释义' };
+  const blocks = [source, secondarySource, dictionarySource].map(item => ({
+    id: `student-${item.bookId}`, bookId: item.bookId, meaning: item.bookId, examples: [], status: student.status, sourceIds: [item.id],
+  }));
+  const course = await archive({ ...dataset, books: [...dataset.books, secondaryBook], sources: [...dataset.sources, secondarySource],
+    entries: [{ ...student, textbookContents: blocks.slice(0, 2) }, ...dataset.entries.slice(1)],
+  });
+  const dictionary = await archive({
+    books: [dictionaryBook], sources: [dictionarySource], lessons: [], quizzes: [], bookSections: [],
+    entries: [{ ...student, meaning: '词典释义', explanation: '词典附注', sourceIds: [dictionarySource.id], textbookContents: blocks.slice(2) }],
+  }, { id: 'book-shogakukan', members: [{ id: 'shogakukan-entries', version: '1.0.0', order }] });
+  await importContentPack(course);
+  await saveNote(student.id, '已有笔记');
+  await importContentPack(dictionary);
+  const { content, profile } = await readLibrary();
+  const matches = content.entries.filter(entry => entry.id === student.id);
+  expect(matches).toHaveLength(1);
+  expect(matches[0].meaning).toBe(student.meaning);
+  expect(matches[0].explanation).toBeUndefined();
+  expect(matches[0].textbookContents?.map(block => block.bookId)).toEqual([dictionaryBook.id, source.bookId, secondaryBook.id]);
+  expect(profile.notes[student.id]).toBe('已有笔记');
+});
+
 it('persists one FSRS rating under concurrent submission and resumes after reopening', async () => {
   await importContentPack(await archive(dataset));
   await startSession(3);
@@ -69,6 +97,53 @@ it('persists one FSRS rating under concurrent submission and resumes after reope
   expect(profile.cards[0]).toMatchObject({ entryId: 'student', archived: false, card: { reps: 1 } });
   expect(profile.cards[0].card.due.getTime()).toBeGreaterThan(Date.now());
   expect(profile.reviews).toMatchObject([{ entryId: 'student', rating: 3, wasNew: true }]);
+});
+
+it('completes a lesson, marks all its entries as mastered, and skips them in an open review', async () => {
+  await importContentPack(await archive({
+    ...dataset,
+    entries: dataset.entries.map(entry => entry.id === 'teacher' ? { ...entry, type: 'grammar' } : entry),
+    lessons: [{ ...dataset.lessons[0], entryIds: ['student', 'teacher', 'unchecked'] }],
+  }));
+  await startSession(3);
+  await completeLesson(lessonId, 0);
+  await completeLesson(lessonId, 0);
+  await setLessonProgress(lessonId, 1);
+  db.close();
+  await db.open();
+
+  const { profile } = await readLibrary();
+  expect(profile.lessonProgress[lessonId]).toEqual({ section: 1, completed: true });
+  expect(profile.masteredEntryIds).toEqual(['student', 'teacher', 'unchecked']);
+  expect(profile.session).toMatchObject({ entryIds: ['student', 'teacher', 'other'], index: 2, completed: 0 });
+  expect(profile.cards).toEqual([]);
+  expect(profile.reviews).toEqual([]);
+});
+
+it('upgrades the renamed N5 members while honoring existing dependents and version requirements', async () => {
+  const red = { id: 'red-pages-0533-0551', version: '2.2.1', order: 1 };
+  const blue = { id: 'blue-n5-pages-0249', version: '2.2.21', order: 2 };
+  const dependency = ({ id, version }: typeof red) => ({ id, version });
+  await importContentPack(await archive(dataset, { id: 'book-red', members: [red] }));
+  await importContentPack(await archive(dataset, { id: 'book-blue', members: [blue], dependencies: [dependency(red)] }));
+  await importContentPack(await archive(dataset, {
+    members: [{ ...members[0], order: 3 }], dependencies: [dependency(blue)],
+  }));
+  await saveNote('student', '升级前笔记');
+  const redN5 = { ...red, id: 'red-n5' };
+  const blueN5 = { ...blue, id: 'blue-n5' };
+  await expect(importContentPack(await archive(dataset, {
+    id: 'book-red', version: '1.0.2', members: [{ ...redN5, version: '2.2.0' }],
+  }))).rejects.toThrow('移除或降级');
+  await importContentPack(await archive(dataset, { id: 'book-red', version: '1.0.2', members: [redN5] }));
+  await importContentPack(await archive(dataset, {
+    id: 'book-blue', version: '1.0.2', members: [blueN5], dependencies: [dependency(redN5)],
+  }));
+  const { packs, profile } = await readLibrary();
+  expect(satisfiesPack(packs, red)).toBe(true);
+  expect(satisfiesPack(packs, blue)).toBe(true);
+  expect(satisfiesPack(packs, { ...blue, version: '2.2.22' })).toBe(false);
+  expect(profile.notes.student).toBe('升级前笔记');
 });
 
 it('resumes a quiz draft and result, rejects duplicate scoring and keeps FSRS independent', async () => {

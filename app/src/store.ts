@@ -2,10 +2,11 @@ import Dexie, { type Table } from 'dexie';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { unzipSync, strFromU8, strToU8, zipSync } from 'fflate';
 import { createEmptyCard, fsrs, type Grade } from 'ts-fsrs';
-import type { ContentDataset, Entry, InstalledPack, PackManifest, Profile, Source } from './types';
+import type { ContentDataset, Entry, InstalledPack, PackManifest, Profile, Source, TextbookContent } from './types';
 import { buildStudyPlan } from './study-plan';
 
 const emptyContent = (): ContentDataset => ({ books: [], entries: [], lessons: [], sources: [], quizzes: [], bookSections: [] });
+export const SHOGAKUKAN_BOOK_ID = 'shogakukan';
 type DatasetRow = { id: string; data: ContentDataset[] };
 export const initialProfile = (): Profile => ({
   settings: { dailyNewLimit: 10, defaultMinutes: 5, targetLevel: 'N4', furigana: true },
@@ -60,6 +61,7 @@ function skipMasteredCards(profile: Profile) {
 export function mergeContent(parts: ContentDataset[]): ContentDataset {
   const merged = emptyContent();
   const statusRank = { searchable: 0, learnable: 1, verified: 2 };
+  const dictionaryOnlyEntries = new Set<string>();
   for (const key of ['books', 'entries', 'lessons', 'sources', 'quizzes', 'bookSections'] as const) {
     const rows = new Map<string, any>();
     for (const part of parts) for (const item of part[key] ?? []) {
@@ -69,19 +71,30 @@ export function mergeContent(parts: ContentDataset[]): ContentDataset {
         const source = item as Source;
         assert(old.bookId === source.bookId && old.pdfPage === source.pdfPage, `原页 ID 冲突：${item.id}`);
       }
-      if (key === 'entries' && old) {
+      if (key === 'entries') {
         const entry = item as Entry;
+        const dictionaryOnly = !!entry.textbookContents?.length && entry.textbookContents.every(block => block.bookId === SHOGAKUKAN_BOOK_ID);
+        const wasDictionaryOnly = dictionaryOnlyEntries.has(entry.id);
+        if (!dictionaryOnly) dictionaryOnlyEntries.delete(entry.id);
+        if (!old) {
+          if (dictionaryOnly) dictionaryOnlyEntries.add(entry.id);
+          rows.set(item.id, item);
+          continue;
+        }
         assert(old.type === entry.type && old.term === entry.term && old.reading === entry.reading, `知识 ID 冲突：${entry.id}`);
-        const textbookContents = new Map((old.textbookContents || []).map((block: NonNullable<Entry['textbookContents']>[number]) => [block.id, block]));
+        const textbookContents = new Map<string, TextbookContent>((old.textbookContents || []).map((block: TextbookContent) => [block.id, block]));
         for (const block of entry.textbookContents || []) {
-          const previous = textbookContents.get(block.id) as NonNullable<Entry['textbookContents']>[number] | undefined;
+          const previous = textbookContents.get(block.id);
           assert(!previous || (previous.bookId === block.bookId && previous.lessonId === block.lessonId), `教材内容 ID 冲突：${block.id}`);
           textbookContents.set(block.id, block);
         }
-        // A later course upgrade must not replace a checked reference definition
-        // with an unchecked transcription of the same knowledge item.
-        const preferred = statusRank[entry.status] >= statusRank[old.status as Entry['status']] ? { ...old, ...entry } : { ...entry, ...old };
-        rows.set(item.id, { ...preferred, ...(textbookContents.size ? { textbookContents: [...textbookContents.values()] } : {}), sourceIds: [...new Set([...old.sourceIds, ...entry.sourceIds])], examples: [...old.examples, ...entry.examples].filter((e, i, arr) => arr.findIndex(x => x.japanese === e.japanese && x.chinese === e.chinese) === i) });
+        let preferred: Entry;
+        if (dictionaryOnly !== wasDictionaryOnly) preferred = dictionaryOnly ? old : entry;
+        else preferred = statusRank[entry.status] >= statusRank[old.status as Entry['status']] ? { ...old, ...entry } : { ...entry, ...old };
+        const blocks = [...textbookContents.values()].sort((a, b) =>
+          Number(b.bookId === SHOGAKUKAN_BOOK_ID) - Number(a.bookId === SHOGAKUKAN_BOOK_ID));
+        const examples = dictionaryOnly !== wasDictionaryOnly ? preferred.examples : [...old.examples, ...entry.examples].filter((e, i, arr) => arr.findIndex(x => x.japanese === e.japanese && x.chinese === e.chinese) === i);
+        rows.set(item.id, { ...preferred, ...(blocks.length ? { textbookContents: blocks } : {}), sourceIds: [...new Set([...old.sourceIds, ...entry.sourceIds])], examples });
       } else rows.set(item.id, item);
     }
     (merged[key] as unknown[]) = [...rows.values()];
@@ -147,16 +160,30 @@ export async function updateSettings(patch: Partial<Profile['settings']>) {
 }
 export const toggleFavorite = (id: string) => editProfile(p => { p.favorites = p.favorites.includes(id) ? p.favorites.filter(x => x !== id) : [...p.favorites, id]; });
 export const saveNote = (id: string, text: string) => editProfile(p => { p.notes[id] = text.slice(0, 10000); });
-export const setLessonProgress = (id: string, section: number, completed: boolean) => editProfile(p => { p.lessonProgress[id] = { section, completed }; });
+export const setLessonProgress = (id: string, section: number, completed?: boolean) => editProfile(p => {
+  p.lessonProgress[id] = { section, completed: completed ?? p.lessonProgress[id]?.completed ?? false };
+});
+function updateMasteredEntries(profile: Profile, entryIds: string[], mastered: boolean) {
+  const ids = new Set(profile.masteredEntryIds);
+  for (const id of entryIds) {
+    if (mastered) ids.add(id); else ids.delete(id);
+  }
+  profile.masteredEntryIds = [...ids];
+  skipMasteredCards(profile);
+}
+export async function completeLesson(lessonId: string, section: number) {
+  const { content } = await readLibrary();
+  const lesson = content.lessons.find(lesson => lesson.id === lessonId);
+  assert(lesson, '该课的内容包尚未安装');
+  await editProfile(p => {
+    p.lessonProgress[lessonId] = { section, completed: true };
+    updateMasteredEntries(p, lesson.entryIds, true);
+  });
+}
 export async function setEntryMastered(entryId: string, mastered: boolean) {
   const { content } = await readLibrary();
   assert(content.entries.some(e => e.id === entryId), '该知识条目的内容包尚未安装');
-  await editProfile(p => {
-    const ids = new Set(p.masteredEntryIds || []);
-    if (mastered) ids.add(entryId); else ids.delete(entryId);
-    p.masteredEntryIds = [...ids];
-    skipMasteredCards(p);
-  });
+  await editProfile(p => updateMasteredEntries(p, [entryId], mastered));
 }
 export async function startSession(minutes: number, entryIds?: string[]) {
   assert([3, 5, 10].includes(minutes), '请选择 3、5 或 10 分钟');
@@ -297,14 +324,17 @@ export async function sha256(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 const zipSizeLimit = 100 * 1024 * 1024;
+const zipEntryLimit = 25 * 1024 * 1024;
+const packContentLimit = 160 * 1024 * 1024;
 const zipSizeMessage = '单个内容包不能超过 100 MB，请检查内容包大小';
-function readZip(bytes: Uint8Array) {
+function readZip(bytes: Uint8Array, contentFile?: string) {
   assert(bytes.length <= zipSizeLimit, zipSizeMessage);
   let total = 0, count = 0;
   const rejected: string[] = [];
   const files = unzipSync(bytes, { filter: f => {
     count++; total += f.originalSize;
-    if (!safePath(f.name) || count > 3000 || f.originalSize > 25 * 1024 * 1024 || total > 300 * 1024 * 1024) { rejected.push(f.name); return false; }
+    const entryLimit = f.name === contentFile ? packContentLimit : zipEntryLimit;
+    if (!safePath(f.name) || count > 3000 || f.originalSize > entryLimit || total > 300 * 1024 * 1024) { rejected.push(f.name); return false; }
     return true;
   } });
   assert(!rejected.length, '内容包路径或大小不符合限制');
@@ -315,8 +345,17 @@ function compareVersions(a: string, b: string) {
   for (let i = 0; i < 3; i++) if (aa[i] !== bb[i]) return aa[i] - bb[i];
   return 0;
 }
+function canonicalMemberId(id: string) {
+  if (id === 'red-pages-0533-0551') return 'red-n5';
+  if (id === 'blue-n5-pages-0249') return 'blue-n5';
+  return id;
+}
+function memberVersion(packs: PackManifest[], id: string) {
+  const memberId = canonicalMemberId(id);
+  return packs.flatMap(pack => pack.members).find(member => canonicalMemberId(member.id) === memberId)?.version;
+}
 function installedVersion(packs: PackManifest[], id: string) {
-  return packs.find(pack => pack.id === id)?.version ?? packs.flatMap(pack => pack.members).find(member => member.id === id)?.version;
+  return packs.find(pack => pack.id === id)?.version ?? memberVersion(packs, id);
 }
 export function satisfiesPack(packs: PackManifest[], required: { id: string; version: string }) {
   const version = installedVersion(packs, required.id);
@@ -325,13 +364,15 @@ export function satisfiesPack(packs: PackManifest[], required: { id: string; ver
 
 export async function importContentPack(file: Blob, expected?: { id: string; version: string; file: string }): Promise<string> {
   assert(file.size <= zipSizeLimit, zipSizeMessage);
-  const files = readZip(new Uint8Array(await file.arrayBuffer()));
-  assert(files['manifest.json'], expected ? `内置教材包清单缺失：${expected.file}` : '缺少内容包清单');
-  const m = JSON.parse(strFromU8(files['manifest.json'])) as PackManifest;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const manifest = unzipSync(bytes, { filter: entry => entry.name === 'manifest.json' && entry.originalSize <= zipEntryLimit })['manifest.json'];
+  assert(manifest, expected ? `内置教材包清单缺失：${expected.file}` : '缺少内容包清单');
+  const m = JSON.parse(strFromU8(manifest)) as PackManifest;
   assert(isObject(m) && m.schemaVersion === 4, '不支持的内容包版本，请导入整书内容包');
   if (expected) assert(m.id === expected.id && m.version === expected.version, `内置教材包与目录声明不符：${expected.file}`);
   assert(nonempty(m.id) && /^[a-z0-9][a-z0-9._-]*$/i.test(m.id) && /^\d+\.\d+\.\d+$/.test(m.version) && nonempty(m.title), '不支持的内容包版本或格式');
-  assert(safePath(m.contentFile) && Array.isArray(m.files) && Array.isArray(m.dependencies), '内容包清单无效');
+  assert(safePath(m.contentFile) && m.contentFile !== 'manifest.json' && Array.isArray(m.files) && Array.isArray(m.dependencies), '内容包清单无效');
+  const files = readZip(bytes, m.contentFile);
   const listed = new Set<string>();
   for (const item of m.files) {
     assert(isObject(item) && safePath(item.path) && item.path !== 'manifest.json' && !listed.has(item.path), '清单包含重复或非法路径');
@@ -346,9 +387,11 @@ export async function importContentPack(file: Blob, expected?: { id: string; ver
   assert(Array.isArray(m.members) && m.members.length > 0 && Array.isArray(data) && data.length === m.members.length, '书包缺少有效的内容清单');
   const memberIds = new Set<string>(), memberOrders = new Set<number>();
   for (const member of m.members) {
-    assert(validRequirement(member) && member.id !== m.id && !memberIds.has(member.id) && Number.isSafeInteger(member.order)
+    assert(validRequirement(member), '书包包含无效或重复的内容条目');
+    const memberId = canonicalMemberId(member.id);
+    assert(memberId !== canonicalMemberId(m.id) && !memberIds.has(memberId) && Number.isSafeInteger(member.order)
       && member.order >= 0 && !memberOrders.has(member.order), '书包包含无效或重复的内容条目');
-    memberIds.add(member.id); memberOrders.add(member.order);
+    memberIds.add(memberId); memberOrders.add(member.order);
   }
   const parts = data.map((part: unknown) => {
     validateContent(part);
@@ -366,8 +409,9 @@ export async function importContentPack(file: Blob, expected?: { id: string; ver
     const retained = packs.filter(pack => pack.id !== m.id);
     const candidatePacks = [...retained, m];
     for (const pack of retained) {
-      assert(!memberIds.has(pack.id) && pack.members.every(member =>
-        member.id !== m.id && !memberIds.has(member.id) && !memberOrders.has(member.order)), '书包内容 ID 或顺序冲突');
+      assert(!memberIds.has(canonicalMemberId(pack.id)) && pack.members.every(member =>
+        canonicalMemberId(member.id) !== canonicalMemberId(m.id) && !memberIds.has(canonicalMemberId(member.id))
+        && !memberOrders.has(member.order)), '书包内容 ID 或顺序冲突');
     }
     for (const dep of m.dependencies) assert(satisfiesPack(retained, dep), `请先导入依赖内容包：${dep.id}`);
     for (const pack of retained) for (const dep of pack.dependencies) {
@@ -429,9 +473,10 @@ function validateProfile(v: unknown): asserts v is Profile {
 }
 export async function exportBackup(): Promise<Blob> {
   const state = await readLibrary();
-  const requirements = new Map((state.profile.requiredPacks || []).filter(required =>
-    !state.packs.some(pack => pack.members.some(member => member.id === required.id && compareVersions(member.version, required.version) >= 0)),
-  ).map(p => [p.id, p]));
+  const requirements = new Map((state.profile.requiredPacks || []).filter(required => {
+    const version = memberVersion(state.packs, required.id);
+    return version === undefined || compareVersions(version, required.version) < 0;
+  }).map(p => [p.id, p]));
   for (const p of state.packs) if (!requirements.has(p.id) || compareVersions(p.version, requirements.get(p.id)!.version) >= 0) requirements.set(p.id, { id: p.id, version: p.version, title: p.title });
   const payload = strToU8(JSON.stringify({ schemaVersion: 1, kind: 'hiyori-backup', createdAt: new Date().toISOString(), profile: state.profile, requiredPacks: [...requirements.values()] }));
   const files = zipSync({ 'backup.json': payload, 'checksum.txt': strToU8(await sha256(payload)) });

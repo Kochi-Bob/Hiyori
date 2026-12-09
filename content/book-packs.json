@@ -1,20 +1,21 @@
 {
   "versions": {
-    "red": "1.0.0",
-    "blue": "1.0.0",
-    "beginner-1": "1.0.0",
-    "beginner-2": "1.0.0",
-    "intermediate-1": "1.0.0",
-    "intermediate-2": "1.0.0",
-    "advanced-1": "1.0.0",
-    "advanced-2": "1.0.0"
+    "red": "1.0.1",
+    "blue": "1.0.1",
+    "beginner-1": "1.0.1",
+    "beginner-2": "1.0.1",
+    "intermediate-1": "1.0.1",
+    "intermediate-2": "1.0.1",
+    "advanced-1": "1.0.1",
+    "advanced-2": "1.0.1",
+    "shogakukan": "1.0.1"
   },
   "memberOrder": [
     "beginner-1-lesson-01",
     "beginner-1-lesson-02",
-    "red-pages-0533-0551",
+    "red-n5",
     "red-n4",
-    "blue-n5-pages-0249",
+    "blue-n5",
     "beginner-1-lesson-03",
     "beginner-1-lesson-04",
     "beginner-1-lesson-05",
@@ -123,6 +124,7 @@
     "advanced-2-lesson-21",
     "advanced-2-lesson-22",
     "advanced-2-lesson-23",
-    "advanced-2-lesson-24"
+    "advanced-2-lesson-24",
+    "shogakukan-dictionary"
   ]
 }

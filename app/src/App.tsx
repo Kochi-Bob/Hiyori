@@ -1,30 +1,40 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Bookmark, Check, ChevronRight, Clock3, FileText, Flower2, Headphones, Home, Library, Search, Settings2, Sparkles, Upload, Volume2, X } from 'lucide-react';
-import type { Entry, Lesson, Quiz } from './types';
-import { useLibrary, updateSettings, toggleFavorite, saveNote, setLessonProgress, startSession, rateCard, endSession, startQuizSession, updateQuizSession, endQuizSession, submitAnswer, importContentPack, exportBackup, restoreBackup, undoRestore, normalizeSearch, seedBundledPack, setEntryMastered, satisfiesPack } from './store';
+import type { Entry, Lesson, Quiz, Source } from './types';
+import { useLibrary, updateSettings, toggleFavorite, saveNote, setLessonProgress, completeLesson, startSession, rateCard, endSession, startQuizSession, updateQuizSession, endQuizSession, submitAnswer, importContentPack, exportBackup, restoreBackup, undoRestore, normalizeSearch, seedBundledPack, setEntryMastered, satisfiesPack, SHOGAKUKAN_BOOK_ID } from './store';
 import { speak, saveDownload, getVoiceStatus } from './platform';
+import { studyContent } from './study-content';
+import { useStudyNavigation } from './study-navigation';
 import { buildStudyPlan } from './study-plan';
+import { buildReviewExampleIndex, reviewVocabularyExample } from './review-example';
 import { buildSearchIndex, searchEntries, searchReading, paginateSearch, SEARCH_PAGE_SIZE } from './search-index';
 import { unambiguousTerms } from './content-links';
 import { buildReferenceLevelIndex, entryReferenceLevels } from './reference-levels';
 
-type Tab = 'today' | 'books' | 'search' | 'me';
-type SearchStatus = 'all' | 'mastered' | 'favorites';
+type SearchStatus = 'all' | 'mastered' | 'unmastered' | 'favorites';
 const labels = { searchable: '待校对', learnable: '可学习', verified: '已校对' };
 const selectedBookId = (id: string) => id === 'red' || id === 'blue';
 const isLevelGroup = (lesson: Lesson) => /^N[1-5]\s/.test(lesson.title);
 const lessonNumberLabel = (lesson: Lesson) => isLevelGroup(lesson) ? lesson.title.slice(0, 2) : String(lesson.number).padStart(2, '0');
+const sourcePageLabel = (source: Source) => source.bookId === SHOGAKUKAN_BOOK_ID
+  ? `电子书数据块 ${source.pdfPage}` : `PDF ${source.pdfPage}`;
 export default function App() {
-  const { content, profile, packs, ready } = useLibrary();
+  const { content: libraryContent, profile, packs, ready } = useLibrary();
+  const content = useMemo(() => studyContent(libraryContent), [libraryContent]);
   const referenceLevels = useMemo(() => buildReferenceLevelIndex(content.lessons), [content.lessons]);
   const searchIndex = useMemo(() => buildSearchIndex(content), [content]);
   const entryLevels = (entry: Entry, bookId?: string) => entryReferenceLevels(entry, referenceLevels, bookId);
-  const [tab, setTab] = useState<Tab>('today');
-  const [lessonId, setLessonId] = useState('');
+  const { view, pushView, replaceView, goBack } = useStudyNavigation();
+  const { tab, lessonId, bookId, section, entryId } = view;
+  const setTab = (nextTab: typeof tab) => {
+    if (nextTab === tab) return;
+    if (nextTab === 'books' && lessonId) replaceView({ tab: nextTab, scrollY: 0 });
+    else replaceView({ tab: nextTab });
+  };
+  const setSection = (index: number) => replaceView({ section: index });
+  const setBookId = (id: string) => replaceView({ bookId: id });
+  const openEntry = (entry: Entry) => pushView({ entryId: entry.id });
   const [bookSectionId, setBookSectionId] = useState('');
-  const [bookId, setBookId] = useState('');
-  const [section, setSection] = useState(0);
-  const [entry, setEntry] = useState<Entry | null>(null);
   const [searchPage, setSearchPage] = useState(0);
   const searchHeading = useRef<HTMLDivElement>(null);
   const changeSearchPage = (page: number) => { setSearchPage(page); searchHeading.current?.scrollIntoView({ block: 'start' }); };
@@ -64,10 +74,6 @@ export default function App() {
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 6000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => { if (ready) setMinutes(profile.settings.defaultMinutes); }, [ready, profile.settings.defaultMinutes]);
   const lesson = content.lessons.find(l => l.id === lessonId);
-  const visibleLessonId = tab === 'books' ? lesson?.id : undefined;
-  useLayoutEffect(() => {
-    if (visibleLessonId) window.scrollTo(0, 0);
-  }, [visibleLessonId]);
   const bookSections = (content.bookSections || []).filter(section => !selectedBookId(section.bookId));
   const bookSection = bookSections.find(s => s.id === bookSectionId);
   const selectedBook = bookId || content.books[0]?.id || '';
@@ -88,11 +94,16 @@ export default function App() {
       entryCountByBook,
     };
   }, [content, sourceBooks]);
-  // Linked-term matching scans every entry; cache it per text for the current content.
-  const termLinks = useMemo(() => new Map<string, { expression: RegExp; byTerm: Map<string, Entry> } | null>(), [content.entries]);
+  const entry = lookup.entries.get(entryId);
+  // A dictionary-only homograph must not make an existing textbook link ambiguous.
+  const linkableEntries = useMemo(() => content.entries.filter(entry => !entry.sourceIds.length
+    || entry.sourceIds.some(id => sourceBooks.get(id) !== SHOGAKUKAN_BOOK_ID)), [content.entries, sourceBooks]);
+  const termLinks = useMemo(() => new Map<string, { expression: RegExp; byTerm: Map<string, Entry> } | null>(), [linkableEntries]);
   const bookEntryCount = (id: string) => lookup.entryCountByBook.get(id) ?? 0;
   const currentSession = profile.session;
   const reviewEntry = currentSession ? lookup.entries.get(currentSession.entryIds[currentSession.index]) : undefined;
+  const reviewExampleIndex = useMemo(() => buildReviewExampleIndex(content, libraryContent), [content, libraryContent]);
+  const reviewExample = useMemo(() => reviewVocabularyExample(reviewEntry, reviewExampleIndex), [reviewEntry, reviewExampleIndex]);
   const masteredIds = new Set(profile.masteredEntryIds || []);
   const remainingSessionCount = currentSession?.entryIds.slice(currentSession.index).filter(id => !masteredIds.has(id)).length || 0;
   useEffect(() => {setRevealed(false);},[reviewEntry?.id]);
@@ -102,6 +113,9 @@ export default function App() {
   const result = quizSession?.result ?? null;
   // Keep a pending draft in this tab across reloads while debouncing IndexedDB writes.
   const [draftAnswer, setDraftAnswer] = useState('');
+  const [composingAnswer, setComposingAnswer] = useState(false);
+  // The input owns IME composition until the browser commits the text.
+  const answerInput = useRef<HTMLInputElement>(null);
   const draftTimer = useRef<number | undefined>(undefined);
   const quizKey = quizSession ? `${quizSession.quizIds.join('\n')}#${quizIndex}#${String(result)}` : '';
   const draftKey = `hiyori:quiz-draft:${quizKey}`;
@@ -123,7 +137,10 @@ export default function App() {
   };
   useEffect(() => {
     const pending = quizKey && result === null ? sessionStorage.getItem(draftKey) : null;
-    setDraftAnswer(pending ?? quizSession?.answer ?? '');
+    const restoredAnswer = pending ?? quizSession?.answer ?? '';
+    setDraftAnswer(restoredAnswer);
+    setComposingAnswer(false);
+    if (answerInput.current) answerInput.current.value = restoredAnswer;
     if (pending !== null) scheduleDraftWrite(pending);
     return cancelDraftWrite;
   }, [quizKey]);
@@ -134,6 +151,7 @@ export default function App() {
     scheduleDraftWrite(value);
   };
   const closeQuiz = () => {
+    setComposingAnswer(false);
     const pending = sessionStorage.getItem(draftKey);
     if (pending === null) setShowQuiz(false);
     else run(async () => { await persistDraft(pending); setShowQuiz(false); });
@@ -160,7 +178,11 @@ export default function App() {
   const unavailableQuizzes = [...new Set([...profile.answers.map(a => a.quizId), ...(quizSession?.quizIds || [])])].filter(id => !lookup.quizIds.has(id));
   const requiredMissing = (profile.requiredPacks || []).filter(required => !satisfiesPack(packs, required));
   const lastLesson = content.lessons.find(l => l.id === Object.keys(profile.lessonProgress).filter(id => !profile.lessonProgress[id].completed).at(-1)) || content.lessons.find(l => l.id === profile.settings.startLessonId) || content.lessons[0];
-  const openLesson = (l: Lesson) => { setLessonId(l.id); setSection(profile.lessonProgress[l.id]?.section || 0); setTab('books'); };
+  const openLesson = (l: Lesson, index = profile.lessonProgress[l.id]?.section ?? 0) => {
+    const reading = { tab: 'books' as const, lessonId: l.id, bookId: l.bookId, section: index, scrollY: 0 };
+    if (tab === 'books' && !lessonId) pushView(reading);
+    else pushView({ tab: 'books', lessonId: '', bookId: l.bookId, scrollY: 0 }, reading);
+  };
   const beginReview = (ids?: string[]) => run(async () => { await startSession(minutes, ids); setRevealed(false); setReviewing(true); });
   const beginQuiz = (quizzes: Quiz[]) => run(async () => {
     cancelDraftWrite();
@@ -170,31 +192,87 @@ export default function App() {
     setShowQuiz(true);
   });
   const markMastered = (id: string, mastered: boolean) => run(async () => {await setEntryMastered(id,mastered);setRevealed(false);},mastered ? '已标记掌握，已移出复习安排' : '已恢复参与复习');
-  const sources = (ids: string[]) => <div className="sources">{ids.map(id => { const s = lookup.sources.get(id); return <span key={id}><FileText size={14} />{(s && lookup.books.get(s.bookId)?.title) || '来源'} · PDF {s?.pdfPage}{s?.printedPage ? ` / 书页 ${s.printedPage}` : ''}</span>; })}</div>;
-  const entryRow = (e: Entry) => <button className="entry-row" key={e.id} onClick={() => setEntry(e)}><span><strong lang="ja">{e.term}</strong>{profile.settings.furigana && e.reading && <small>{e.reading}</small>}</span><span className="entry-meaning">{e.meaning}</span><span className="badge">{masteredIds.has(e.id) ? '已掌握' : entryLevels(e, tab === 'search' ? filterBook : undefined).join(' / ') || (e.type === 'grammar' ? '语法' : '词汇')}</span><ChevronRight size={17}/></button>;
+  const sources = (ids: string[]) => <div className="sources">{ids.map(id => {
+    const source = lookup.sources.get(id);
+    if (!source) return null;
+    const book = lookup.books.get(source.bookId);
+    return <span key={id}><FileText size={14} />{book?.title || '来源'} · {sourcePageLabel(source)}{source.printedPage ? ` / 书页 ${source.printedPage}` : ''}</span>;
+  })}</div>;
+  const bookSectionList = () => {
+    const dictionary = selectedBook === SHOGAKUKAN_BOOK_ID;
+    const sections = bookSections.filter(section => section.bookId === selectedBook);
+    if (dictionary && !sections.length) return null;
+    return <div className="book-section-library">
+      <div className="section-heading"><h2>{dictionary ? '附录' : '教材栏目'}</h2>{!dictionary && <span className="muted">前言、目录与单元内容</span>}</div>
+      <div className="lesson-list">{sections.map(section => <button key={section.id} onClick={() => setBookSectionId(section.id)}>
+        <FileText size={19}/><span><strong>{section.title}</strong><small>{labels[section.status]} · {section.sourceIds.flatMap(id => {
+          const source = lookup.sources.get(id);
+          return source ? [sourcePageLabel(source)] : [];
+        }).join('、')}</small></span><ChevronRight size={19}/>
+      </button>)}</div>
+      {!sections.length && <p className="muted">本书其他栏目尚待整理或导入。</p>}
+    </div>;
+  };
+  const entryHeading = (word: Entry) => <div className="section-heading">
+    <span className="badge">{word.type === 'grammar' ? '语法' : '词汇'} · {labels[word.status]} {entryLevels(word).join(' / ')}</span>
+    {favoriteButton(word)}
+  </div>;
+  const entryContent = (word: Entry) => {
+    const blocks = word.textbookContents ?? [];
+    const blockSources = new Set(blocks.flatMap(block => block.sourceIds));
+    const otherSources = word.sourceIds.filter(id => !blockSources.has(id));
+    const examples = (rows: Entry['examples'], label: string) => rows.map((example, index) => <div className="example" key={index}>
+      <div lang="ja">{example.japanese}<button className="icon-button" aria-label={label} onClick={() => run(() => speak(example.japanese))}><Volume2 size={16}/></button></div>
+      <small>{example.chinese}</small>
+    </div>);
+    return <>
+      <h3>{blocks.length ? '综合说明' : '讲解'}</h3>
+      <h3>{word.meaning}</h3>
+      {word.explanation && <p className="detail-explanation">{word.explanation}</p>}
+      {word.level && word.levelSource && <p className="muted">等级来源：{word.levelSource}</p>}
+      {examples(word.examples, '朗读例句')}
+      {blocks.length > 0 && <div className="textbook-contents">{blocks.map(block => {
+        const book = lookup.books.get(block.bookId);
+        const blockLesson = content.lessons.find(lesson => lesson.id === block.lessonId);
+        const blockLevels = selectedBookId(block.bookId) ? entryLevels(word, block.bookId).join(' / ') : '';
+        return <section className="textbook-content" key={block.id} aria-label={book?.title || '教材内容'}>
+          <div className="section-heading"><h3>{book?.title}</h3><span className="badge">{labels[block.status]}{blockLevels && ` · ${blockLevels}`}</span></div>
+          {blockLesson && <p className="muted">第 {blockLesson.number} 课 · {blockLesson.title}</p>}
+          {block.reading && <div className="reading">{block.reading}</div>}
+          <h4>{block.meaning}</h4>
+          {block.explanation && <p className="detail-explanation">{block.explanation}</p>}
+          {examples(block.examples, '朗读教材例句')}
+          <h4>{block.bookId === SHOGAKUKAN_BOOK_ID ? '词典出处' : '教材出处'}</h4>{sources(block.sourceIds)}
+        </section>;
+      })}</div>}
+      {(otherSources.length > 0 || !blocks.length) && <><h4>{blocks.length ? '其他教材出处' : '教材出处'}</h4>{sources(otherSources)}</>}
+      {requiredMissing.length > 0 && <p className="textbook-pending warning">备份所需内容包尚未齐备：{requiredMissing.map(pack => pack.title || pack.id).join('、')}。</p>}
+    </>;
+  };
+  const entryRow = (e: Entry) => <button className="entry-row" key={e.id} onClick={() => openEntry(e)}><span><strong lang="ja">{e.term}</strong>{profile.settings.furigana && e.reading && <small>{e.reading}</small>}</span><span className="entry-meaning">{e.meaning}</span><span className="badge">{masteredIds.has(e.id) ? '已掌握' : entryLevels(e, tab === 'search' ? filterBook : undefined).join(' / ') || (e.type === 'grammar' ? '语法' : '词汇')}</span><ChevronRight size={17}/></button>;
   const richText = (text: string): ReactNode => {
     let links = termLinks.get(text);
     if (links === undefined) {
-      const terms = unambiguousTerms(text,content.entries);
+      const terms = unambiguousTerms(text,linkableEntries);
       links = terms.length ? { expression: new RegExp(`(${terms.map(e => e.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g'), byTerm: new Map(terms.map(e => [e.term, e])) } : null;
       termLinks.set(text, links);
     }
     if (!links) return text;
     const { byTerm } = links;
-    return text.split(links.expression).map((part, i) => { const e = byTerm.get(part); return e ? <button className="inline-term" key={i} onClick={() => setEntry(e)}>{part}</button> : part; });
+    return text.split(links.expression).map((part, i) => { const e = byTerm.get(part); return e ? <button className="inline-term" key={i} onClick={() => openEntry(e)}>{part}</button> : part; });
   };
   const wrongIds = new Set(profile.answers.filter(a => !a.correct).map(a => a.quizId));
   const entryHits = useMemo(() => searchEntries(searchIndex, { query, book: filterBook, level: filterLevel, type: filterType }), [searchIndex, query, filterBook, filterLevel, filterType]);
   const hits = useMemo(() => {
     if (filterStatus === 'all') return entryHits;
-    const ids = new Set(filterStatus === 'mastered' ? profile.masteredEntryIds : profile.favorites);
-    return entryHits.filter(entry => ids.has(entry.id));
+    const ids = new Set(filterStatus === 'favorites' ? profile.favorites : profile.masteredEntryIds);
+    return entryHits.filter(entry => ids.has(entry.id) !== (filterStatus === 'unmastered'));
   }, [entryHits, filterStatus, profile.masteredEntryIds, profile.favorites]);
   const searchResultsPage = useMemo(() => paginateSearch(hits, searchPage), [hits, searchPage]);
   const readingHits = useMemo(() => searchReading(searchIndex, query, filterBook), [searchIndex, query, filterBook]);
   const bodyHits = readingHits.bodies;
   const bookSectionHits = readingHits.sections;
-  const openBodyHit = (l: Lesson, index: number) => {setLessonId(l.id);setSection(index);setTab('books');run(() => setLessonProgress(l.id,index,profile.lessonProgress[l.id]?.completed || false));};
+  const openBodyHit = (l: Lesson, index: number) => { openLesson(l, index); run(() => setLessonProgress(l.id,index)); };
   const nav = [{ id: 'today' as const, icon: Home, title: '今日学习' }, { id: 'books' as const, icon: BookOpen, title: '我的教材' }, { id: 'search' as const, icon: Search, title: '知识检索' }, { id: 'me' as const, icon: Settings2, title: '我的' }];
   if (!ready || initialPacks === null || initialPacks.some(target => !satisfiesPack(packs, target))) return <div className="loading"><Flower2 size={40}/><h2>日和</h2><p>正在打开你的自习室…</p>{toast && <p role="alert">{toast}</p>}</div>;
   return <div className="app-shell">
@@ -207,8 +285,8 @@ export default function App() {
         <div className="stat-grid"><div className="stat"><span><Clock3 size={18}/> 到期复习</span><strong>{due}<small> 张</small></strong><p>与旧知识再见一面</p></div><div className="stat"><span><Library size={18}/> 可学新卡</span><strong>{newCount}<small> 张</small></strong><p>每日上限 {profile.settings.dailyNewLimit} 张</p></div><div className="stat"><span><Check size={18}/> 已完成复习</span><strong>{profile.reviews.length}<small> 次</small></strong><p>每一次回忆都算数</p></div></div>
         <div className="section-heading"><h2>接着上次的脚步</h2><button className="text-button" onClick={() => setTab('books')}>全部教材 <ArrowRight size={15}/></button></div>{lastLesson ? <button className="continue-card" onClick={() => openLesson(lastLesson)}><div className="book-mini">日本語<small>{String(lastLesson.number).padStart(2,'0')}</small></div><div><span className="eyebrow">{content.books.find(b => b.id === lastLesson.bookId)?.title}</span><h3>第 {lastLesson.number} 课 · {lastLesson.title}</h3><p>{`${lastLesson.sections.length} 个学习栏目 · ${labels[lastLesson.status]}`}</p></div><span className="circle-arrow"><ArrowRight size={21}/></span></button> : <Empty title="你的教材正在等待入席" text="在「我的」中导入内容包，就能开始逐课学习。"/>}
         <div className="gentle-note"><Flower2 size={21}/><span>今日一语</span><p lang="ja">継続は力なり。<small>坚持会成为力量。</small></p></div></>}
-      {tab === 'books' && <><PageHeading eyebrow="LIBRARY / 教材书架" title={lesson ? (isLevelGroup(lesson) ? lesson.title : `第 ${lesson.number} 课`) : '把教材，读成自己的。'} text={lesson ? lesson.title : '从一课开始，按自己的节奏向前。'}/>{lesson ? <><button className="text-button back" onClick={() => setLessonId('')}><ArrowLeft size={16}/>返回教材目录</button><div className="lesson-info"><span className="badge">{labels[lesson.status]}</span></div><div className="section-tabs">{lesson.sections.map((s,i) => <button key={s.id} className={i === section ? 'active' : ''} onClick={() => { setSection(i); run(() => setLessonProgress(lesson.id,i,profile.lessonProgress[lesson.id]?.completed || false)); }}>{s.title}</button>)}</div>{lesson.sections[section] && <article className="reading-paper"><div className="section-heading"><h2>{lesson.sections[section].title}</h2><button className="icon-button" aria-label="朗读本节" onClick={() => run(() => speak(lesson.sections[section].text))}><Volume2 size={20}/></button></div><div className="reading-text" lang="ja">{richText(lesson.sections[section].text)}</div>{sources(lesson.sections[section].sourceIds)}</article>}<div className="section-heading"><h2>本课知识</h2><button className="text-button" disabled={busy} onClick={() => beginReview(lesson.entryIds)}>复习本课 <ArrowRight size={16}/></button></div><div className="entry-list">{(ids => content.entries.filter(e => ids.has(e.id)))(new Set(lesson.entryIds)).map(entryRow)}</div>{(lesson.quizIds.length > 0 || lesson.sections.length > 0) && <div className="lesson-actions"><button className="secondary" onClick={() => beginQuiz(content.quizzes.filter(q => lesson.quizIds.includes(q.id)))}>本课小测验</button><button className="primary" onClick={() => run(() => setLessonProgress(lesson.id, section, true),'本课已标记完成')}>标记学完 <Check size={17}/></button></div>}</> : <><div className="book-grid">{content.books.map((b,i) => <button key={b.id} className={`book-card ${selectedBook === b.id ? 'selected' : ''} color-${i%4}`} onClick={() => setBookId(b.id)}><span className="book-number">{String(i+1).padStart(2,'0')}</span><BookOpen size={24}/><h3>{b.title}</h3><small>{content.lessons.filter(l => l.bookId === b.id).length} {selectedBookId(b.id) ? '个等级' : '课'} · {bookEntryCount(b.id)} 个词条 · {b.pageCount} 页原书</small></button>)}</div>{!selectedBookIsReference && <div className="book-section-library"><div className="section-heading"><h2>教材栏目</h2><span className="muted">前言、目录与单元内容</span></div><div className="lesson-list">{bookSections.filter(s => s.bookId === selectedBook).map(s => <button key={s.id} onClick={() => setBookSectionId(s.id)}><FileText size={19}/><span><strong>{s.title}</strong><small>{labels[s.status]} · {s.sourceIds.map(id => content.sources.find(source => source.id === id)?.pdfPage).filter(Boolean).map(p => 'PDF ' + p).join('、')}</small></span><ChevronRight size={19}/></button>)}</div>{!bookSections.some(s => s.bookId === selectedBook) && <p className="muted">本书其他栏目尚待整理或导入。</p>}</div>}<div className="section-heading"><h2>{selectedBookIsReference ? 'JLPT 等级目录' : '课次目录'}</h2><span className="muted">已整理内容如实展示</span></div><div className="lesson-list">{content.lessons.filter(l => l.bookId === selectedBook && !l.id.startsWith('organized-')).map(l => <button key={l.id} onClick={() => openLesson(l)}><span className="lesson-number">{lessonNumberLabel(l)}</span><span><strong>{l.title}</strong><small>{labels[l.status]}</small></span>{profile.lessonProgress[l.id]?.completed ? <Check size={19}/> : <ChevronRight size={19}/>}</button>)}</div>{!content.lessons.some(l => l.bookId === selectedBook && !l.id.startsWith('organized-')) && (bookEntryCount(selectedBook) > 0 ? <section className="panel reference-library"><h2>已整理 {bookEntryCount(selectedBook)} 个参考词条</h2><p className="muted">词汇和语法按独立词条整理，可查看讲解、例句与页码出处。当前只覆盖已导入批次。</p><button className="secondary" onClick={() => {setFilterBook(selectedBook);setQuery('');setFilterLevel('');setFilterType('');setFilterStatus('all');setTab('search');}}>查看本书词条 <ArrowRight size={16}/></button></section> : !bookSections.some(s => s.bookId === selectedBook) ? <Empty title="这本教材还在整理中" text="原书已登记，尚无可以学习的课次或参考词条。请留意后续内容包。"/> : null)}</>}</>}
-      {tab === 'search' && <><PageHeading eyebrow="KNOWLEDGE / 随手查一查" title="把不熟悉，变成熟悉。" text="词汇、语法与例句，从不同教材找到彼此的联系。"/><div className="search-box"><Search size={22}/><input aria-label="搜索词汇或语法" placeholder="输入日文、假名或中文释义…" value={query} onChange={e => setQuery(e.target.value)}/>{query && <button aria-label="清空搜索" className="icon-button" onClick={() => setQuery('')}><X size={18}/></button>}</div><div className="filter-row"><select aria-label="教材筛选" value={filterBook} onChange={e => setFilterBook(e.target.value)}><option value="">全部教材</option>{content.books.map(b => <option key={b.id} value={b.id}>{b.title}</option>)}</select><select aria-label="等级筛选" value={filterLevel} onChange={e => setFilterLevel(e.target.value)}><option value="">全部等级</option>{['N5','N4','N3','N2','N1'].map(l => <option key={l}>{l}</option>)}</select><select aria-label="类型筛选" value={filterType} onChange={e => setFilterType(e.target.value)}><option value="">词汇与语法</option><option value="vocabulary">词汇</option><option value="grammar">语法</option></select><select aria-label="学习状态筛选" value={filterStatus} onChange={e => setFilterStatus(e.target.value as SearchStatus)}><option value="all">全部</option><option value="mastered">已掌握</option><option value="favorites">收藏</option></select></div>{(() => { return <><div className="section-heading" ref={searchHeading}><h2>{query ? '检索结果' : '知识索引'}</h2><span className="muted search-result-count">{hits.length} 个条目</span></div><div className="entry-list">{searchResultsPage.entries.map(e => <div className="entry-result" key={e.id}>{entryRow(e)}<div className="entry-result-actions">{favoriteButton(e, `收藏：${e.term}`)}<button className={`mastery-shortcut ${masteredIds.has(e.id) ? 'is-mastered' : ''}`} disabled={busy} aria-label={`${masteredIds.has(e.id) ? '撤销已掌握' : '标为已掌握'}：${e.term}`} onClick={() => markMastered(e.id,!masteredIds.has(e.id))}>{masteredIds.has(e.id) ? <><Check size={15}/>撤销已掌握</> : '标为已掌握'}</button></div></div>)}</div>{hits.length > SEARCH_PAGE_SIZE && <div className="button-row search-pagination" role="navigation" aria-label="检索分页"><button className="secondary" disabled={searchResultsPage.page === 0} onClick={() => changeSearchPage(searchResultsPage.page - 1)}>上一页</button><span role="status">第 {searchResultsPage.page + 1} / {searchResultsPage.pages} 页 · 显示 {searchResultsPage.start}–{searchResultsPage.end} / {searchResultsPage.total} 个条目</span><button className="secondary" disabled={searchResultsPage.page + 1 === searchResultsPage.pages} onClick={() => changeSearchPage(searchResultsPage.page + 1)}>下一页</button></div>}{!hits.length && <Empty title={filterStatus === 'mastered' ? '暂无符合条件的已掌握词条' : filterStatus === 'favorites' ? '暂无符合条件的收藏词条' : '暂时没有找到'} text={filterStatus === 'all' ? '试试假名、中文释义，或者放宽筛选条件。部分教材仍在整理中。' : '可以切换到「全部」，或调整关键词和筛选条件。'}/>}</>; })()}{filterStatus === 'all' && normalizeSearch(query) && <><div className="section-heading"><h2>教材正文</h2><span className="muted">{bodyHits.length === 30 ? '前 30' : bodyHits.length} 个段落</span></div><p className="muted">按教材筛选，覆盖课文与练习；正文尚无统一 JLPT 等级或词条类型标记。</p><div className="body-hits">{bodyHits.map(hit => <button key={`${hit.lesson.id}-${hit.section.id}`} onClick={() => openBodyHit(hit.lesson,hit.index)}><span className="eyebrow">{content.books.find(b => b.id === hit.lesson.bookId)?.title} · 第 {hit.lesson.number} 课</span><strong>{hit.lesson.title} / {hit.section.title}</strong><p lang="ja">{searchSnippet(hit.section.text,query)}</p><span className="text-button">打开这一段 <ArrowRight size={14}/></span></button>)}</div>{bookSectionHits.length > 0 && <><div className="section-heading"><h2>教材栏目</h2><span className="muted">{bookSectionHits.length === 30 ? '前 30' : bookSectionHits.length} 个栏目</span></div><div className="body-hits book-section-hits">{bookSectionHits.map(s => <button key={s.id} onClick={() => setBookSectionId(s.id)}><span className="eyebrow">{content.books.find(b => b.id === s.bookId)?.title} · 教材栏目</span><strong>{s.title}</strong><p lang="ja">{searchSnippet(s.text,query)}</p><span className="text-button">打开这一段 <ArrowRight size={14}/></span></button>)}</div></>}{!bodyHits.length && !bookSectionHits.length && <p className="muted">已整理教材正文中暂无匹配段落。</p>}</>}</>}
+      {tab === 'books' && <><PageHeading eyebrow="LIBRARY / 教材书架" title={lesson ? (isLevelGroup(lesson) ? lesson.title : `第 ${lesson.number} 课`) : '把教材，读成自己的。'} text={lesson ? lesson.title : '从一课开始，按自己的节奏向前。'}/>{lesson ? <><button className="text-button back" onClick={goBack}><ArrowLeft size={16}/>返回教材目录</button><div className="lesson-info"><span className="badge">{labels[lesson.status]}</span></div><div className="section-tabs">{lesson.sections.map((s,i) => <button key={s.id} className={i === section ? 'active' : ''} onClick={() => { setSection(i); run(() => setLessonProgress(lesson.id,i)); }}>{s.title}</button>)}</div>{lesson.sections[section] && <article className="reading-paper"><div className="section-heading"><h2>{lesson.sections[section].title}</h2><button className="icon-button" aria-label="朗读本节" onClick={() => run(() => speak(lesson.sections[section].text))}><Volume2 size={20}/></button></div><div className="reading-text" lang="ja">{richText(lesson.sections[section].text)}</div>{sources(lesson.sections[section].sourceIds)}</article>}<div className="section-heading"><h2>本课知识</h2><button className="text-button" disabled={busy} onClick={() => beginReview(lesson.entryIds)}>复习本课 <ArrowRight size={16}/></button></div><div className="entry-list">{(ids => content.entries.filter(e => ids.has(e.id)))(new Set(lesson.entryIds)).map(entryRow)}</div>{(lesson.quizIds.length > 0 || lesson.sections.length > 0) && <div className="lesson-actions"><button className="secondary" onClick={() => beginQuiz(content.quizzes.filter(q => lesson.quizIds.includes(q.id)))}>本课小测验</button><button className="primary" disabled={busy} onClick={() => run(() => completeLesson(lesson.id, section),'本课已完成，词汇和语法已标为掌握')}>标记学完 <Check size={17}/></button></div>}</> : <><div className="book-grid">{content.books.map((b,i) => <button key={b.id} className={`book-card ${selectedBook === b.id ? 'selected' : ''} color-${i%4}`} onClick={() => setBookId(b.id)}><span className="book-number">{String(i+1).padStart(2,'0')}</span><BookOpen size={24}/><h3>{b.title}</h3><small>{b.id === SHOGAKUKAN_BOOK_ID ? '电子词典' : <>{content.lessons.filter(l => l.bookId === b.id).length} {selectedBookId(b.id) ? '个等级' : '课'}</>} · {bookEntryCount(b.id)} 个词条{b.id !== SHOGAKUKAN_BOOK_ID && ` · ${b.pageCount} 页原书`}</small></button>)}</div>{selectedBook === SHOGAKUKAN_BOOK_ID ? <><section className="panel reference-library"><h2>已收录 {bookEntryCount(selectedBook)} 个词条</h2><button className="secondary" onClick={() => {setFilterBook(selectedBook);setQuery('');setFilterLevel('');setFilterType('');setFilterStatus('all');setTab('search');}}>查看词典词条 <ArrowRight size={16}/></button></section>{bookSectionList()}</> : <>{!selectedBookIsReference && bookSectionList()}<div className="section-heading"><h2>{selectedBookIsReference ? 'JLPT 等级目录' : '课次目录'}</h2><span className="muted">已整理内容如实展示</span></div><div className="lesson-list">{content.lessons.filter(l => l.bookId === selectedBook && !l.id.startsWith('organized-')).map(l => <button key={l.id} onClick={() => openLesson(l)}><span className="lesson-number">{lessonNumberLabel(l)}</span><span><strong>{l.title}</strong><small>{labels[l.status]}</small></span>{profile.lessonProgress[l.id]?.completed ? <Check size={19}/> : <ChevronRight size={19}/>}</button>)}</div>{!content.lessons.some(l => l.bookId === selectedBook && !l.id.startsWith('organized-')) && (bookEntryCount(selectedBook) > 0 ? <section className="panel reference-library"><h2>已整理 {bookEntryCount(selectedBook)} 个参考词条</h2><p className="muted">词汇和语法按独立词条整理，可查看讲解、例句与页码出处。当前只覆盖已导入批次。</p><button className="secondary" onClick={() => {setFilterBook(selectedBook);setQuery('');setFilterLevel('');setFilterType('');setFilterStatus('all');setTab('search');}}>查看本书词条 <ArrowRight size={16}/></button></section> : !bookSections.some(s => s.bookId === selectedBook) ? <Empty title="这本教材还在整理中" text="原书已登记，尚无可以学习的课次或参考词条。请留意后续内容包。"/> : null)}</>}</>}</>}
+      {tab === 'search' && <><PageHeading eyebrow="KNOWLEDGE / 随手查一查" title="把不熟悉，变成熟悉。" text="词汇、语法与例句，从不同教材找到彼此的联系。"/><div className="search-box"><Search size={22}/><input aria-label="搜索词汇或语法" placeholder="输入日文、假名或中文释义…" value={query} onChange={e => setQuery(e.target.value)}/>{query && <button aria-label="清空搜索" className="icon-button" onClick={() => setQuery('')}><X size={18}/></button>}</div><div className="filter-row"><select aria-label="教材筛选" value={filterBook} onChange={e => setFilterBook(e.target.value)}><option value="">全部教材</option>{content.books.map(b => <option key={b.id} value={b.id}>{b.title}</option>)}</select><select aria-label="等级筛选" value={filterLevel} onChange={e => setFilterLevel(e.target.value)}><option value="">全部等级</option>{['N5','N4','N3','N2','N1'].map(l => <option key={l}>{l}</option>)}</select><select aria-label="类型筛选" value={filterType} onChange={e => setFilterType(e.target.value)}><option value="">词汇与语法</option><option value="vocabulary">词汇</option><option value="grammar">语法</option></select><select aria-label="学习状态筛选" value={filterStatus} onChange={e => setFilterStatus(e.target.value as SearchStatus)}><option value="all">全部</option><option value="mastered">已掌握</option><option value="unmastered">未掌握</option><option value="favorites">收藏</option></select></div>{(() => { return <><div className="section-heading" ref={searchHeading}><h2>{query ? '检索结果' : '知识索引'}</h2><span className="muted search-result-count">{hits.length} 个条目</span></div><div className="entry-list">{searchResultsPage.entries.map(e => <div className="entry-result" key={e.id}>{entryRow(e)}<div className="entry-result-actions">{favoriteButton(e, `收藏：${e.term}`)}<button className={`mastery-shortcut ${masteredIds.has(e.id) ? 'is-mastered' : ''}`} disabled={busy} aria-label={`${masteredIds.has(e.id) ? '撤销已掌握' : '标为已掌握'}：${e.term}`} onClick={() => markMastered(e.id,!masteredIds.has(e.id))}>{masteredIds.has(e.id) ? <><Check size={15}/>撤销已掌握</> : '标为已掌握'}</button></div></div>)}</div>{hits.length > SEARCH_PAGE_SIZE && <div className="button-row search-pagination" role="navigation" aria-label="检索分页"><button className="secondary" disabled={searchResultsPage.page === 0} onClick={() => changeSearchPage(searchResultsPage.page - 1)}>上一页</button><span role="status">第 {searchResultsPage.page + 1} / {searchResultsPage.pages} 页 · 显示 {searchResultsPage.start}–{searchResultsPage.end} / {searchResultsPage.total} 个条目</span><button className="secondary" disabled={searchResultsPage.page + 1 === searchResultsPage.pages} onClick={() => changeSearchPage(searchResultsPage.page + 1)}>下一页</button></div>}{!hits.length && <Empty title={filterStatus === 'mastered' ? '暂无符合条件的已掌握词条' : filterStatus === 'unmastered' ? '暂无符合条件的未掌握词条' : filterStatus === 'favorites' ? '暂无符合条件的收藏词条' : '暂时没有找到'} text={filterStatus === 'all' ? '试试假名、中文释义，或者放宽筛选条件。部分教材仍在整理中。' : '可以切换到「全部」，或调整关键词和筛选条件。'}/>}</>; })()}{filterStatus === 'all' && normalizeSearch(query) && <><div className="section-heading"><h2>教材正文</h2><span className="muted">{bodyHits.length === 30 ? '前 30' : bodyHits.length} 个段落</span></div><p className="muted">按教材筛选，覆盖课文与练习；正文尚无统一 JLPT 等级或词条类型标记。</p><div className="body-hits">{bodyHits.map(hit => <button key={`${hit.lesson.id}-${hit.section.id}`} onClick={() => openBodyHit(hit.lesson,hit.index)}><span className="eyebrow">{content.books.find(b => b.id === hit.lesson.bookId)?.title} · 第 {hit.lesson.number} 课</span><strong>{hit.lesson.title} / {hit.section.title}</strong><p lang="ja">{searchSnippet(hit.section.text,query)}</p><span className="text-button">打开这一段 <ArrowRight size={14}/></span></button>)}</div>{bookSectionHits.length > 0 && <><div className="section-heading"><h2>教材栏目</h2><span className="muted">{bookSectionHits.length === 30 ? '前 30' : bookSectionHits.length} 个栏目</span></div><div className="body-hits book-section-hits">{bookSectionHits.map(s => <button key={s.id} onClick={() => setBookSectionId(s.id)}><span className="eyebrow">{content.books.find(b => b.id === s.bookId)?.title} · 教材栏目</span><strong>{s.title}</strong><p lang="ja">{searchSnippet(s.text,query)}</p><span className="text-button">打开这一段 <ArrowRight size={14}/></span></button>)}</div></>}{!bodyHits.length && !bookSectionHits.length && <p className="muted">已整理教材正文中暂无匹配段落。</p>}</>}</>}
       {tab === 'me' && <><PageHeading eyebrow="MY SPACE / 我的学习角落" title="每一点进步，都留在这里。" text="收藏灵感，照顾记忆，也为学习记录留一份备份。"/><div className="section-tabs">{[['settings','学习设置'],['favorites','收藏与笔记'],['mistakes','错题本'],['data','内容与备份']].map(([id,label]) => <button key={id} className={myView === id ? 'active' : ''} onClick={() => setMyView(id)}>{label}</button>)}</div>
         {myView === 'settings' && <section className="panel settings-panel"><h2>按自己的节奏学习</h2><label>每日新卡上限<input type="number" min="0" max="100" value={profile.settings.dailyNewLimit} onChange={e => { const v = Number(e.target.value); if(Number.isInteger(v) && v >= 0 && v <= 100) run(() => updateSettings({dailyNewLimit:v})); }}/></label><label>目标等级<select value={profile.settings.targetLevel} onChange={e => run(() => updateSettings({targetLevel:e.target.value}))}>{['N5','N4','N3','N2','N1'].map(l => <option key={l}>{l}</option>)}</select></label><label>起始课次<select value={profile.settings.startLessonId || ''} onChange={e => run(() => updateSettings({startLessonId:e.target.value}))}><option value="">从第一课开始</option>{content.lessons.filter(l => !selectedBookId(l.bookId) || !l.id.startsWith('organized-')).map(l => <option key={l.id} value={l.id}>{content.books.find(b => b.id === l.bookId)?.title} · 第{l.number}课</option>)}</select></label><label>显示词汇读音<input type="checkbox" checked={profile.settings.furigana} onChange={e => run(() => updateSettings({furigana:e.target.checked}))}/></label><div className="voice-note"><Headphones size={20}/><p>{voice}<small>离线点读需在系统「文字转语音」设置中安装日语离线语音包。</small></p></div></section>}
         {myView === 'favorites' && <><div className="entry-list">{content.entries.filter(e => profile.favorites.includes(e.id) || profile.notes[e.id]).map(entryRow)}</div>{!content.entries.some(e => profile.favorites.includes(e.id) || profile.notes[e.id]) && <Empty title="留住想再看一眼的知识" text="打开任一知识条目，点击收藏或记下你的理解。"/>}</>}
@@ -217,10 +295,61 @@ export default function App() {
       </>}
       <footer className="page-footer"><Flower2 size={14}/><span>日和 · 按自己的节奏，学会每一句。</span></footer>
     </main><nav className="bottom-nav">{nav.map(n => <button key={n.id} className={tab === n.id ? 'active' : ''} onClick={() => setTab(n.id)}><n.icon size={21}/><span>{n.title}</span></button>)}</nav>
-    {bookSection && <Modal title="教材栏目" onClose={() => setBookSectionId('')}><article className="reading-paper book-section-reading"><div className="section-heading"><h2>{bookSection.title}</h2><button className="icon-button" aria-label="朗读教材栏目" onClick={() => run(() => speak(bookSection.text))}><Volume2 size={20}/></button></div><p className="muted">{content.books.find(b => b.id === bookSection.bookId)?.title} · {labels[bookSection.status]}</p><div className="reading-text" lang="ja">{richText(bookSection.text)}</div>{sources(bookSection.sourceIds)}</article></Modal>}
-    {entry && <Modal title="知识手记" onClose={() => setEntry(null)}><div className="entry-detail"><div className="section-heading"><span className="badge">{entry.type === 'grammar' ? '语法' : '词汇'} · {labels[entry.status]} {entryLevels(entry).join(' / ')}</span>{favoriteButton(entry)}</div><h2 lang="ja">{entry.term}<button className="icon-button" aria-label="朗读词语" onClick={() => run(() => speak(entry.term))}><Volume2 size={22}/></button></h2>{entry.reading && <div className="reading">{entry.reading}</div>}<div className="detail-mastery"><span className={masteredIds.has(entry.id) ? 'mastery-state' : 'muted'}>{masteredIds.has(entry.id) ? '已掌握 · 不再参与复习' : '未标记掌握'}</span><button className="secondary" disabled={busy} onClick={() => markMastered(entry.id,!masteredIds.has(entry.id))}>{masteredIds.has(entry.id) ? '撤销已掌握' : '标为已掌握'}</button></div><h3>{entry.textbookContents?.length ? '综合说明' : '统一讲解 · 尚未按教材整理'}</h3><h3>{entry.meaning}</h3><p className="detail-explanation">{entry.explanation}</p>{entry.supplemental && <p className="warning">补充教学内容，与原书内容分别标识。</p>}{entry.level && <p className="muted">等级来源：{entry.levelSource || '尚未记录，待核对'}</p>}{entry.examples.map((ex,i) => <div className="example" key={i}><div lang="ja">{ex.japanese}<button className="icon-button" aria-label="朗读例句" onClick={() => run(() => speak(ex.japanese))}><Volume2 size={16}/></button></div><small>{ex.chinese}</small></div>)}{entry.textbookContents?.length ? <div className="textbook-contents">{entry.textbookContents.map(block => { const book = content.books.find(b => b.id === block.bookId); const blockLesson = content.lessons.find(l => l.id === block.lessonId); return <section className="textbook-content" key={block.id} aria-label={book?.title || '教材内容'}><div className="section-heading"><h3>{book?.title}</h3><span className="badge">{labels[block.status]}{selectedBookId(block.bookId) && entryLevels(entry, block.bookId).length > 0 ? ` · ${entryLevels(entry, block.bookId).join(' / ')}` : ''}</span></div>{blockLesson && <p className="muted">第 {blockLesson.number} 课 · {blockLesson.title}</p>}{block.reading && <div className="reading">{block.reading}</div>}<h4>{block.meaning}</h4>{block.explanation && <p className="detail-explanation">{block.explanation}</p>}{block.examples.map((ex,i) => <div className="example" key={i}><div lang="ja">{ex.japanese}<button className="icon-button" aria-label="朗读教材例句" onClick={() => run(() => speak(ex.japanese))}><Volume2 size={16}/></button></div><small>{ex.chinese}</small></div>)}<h4>教材出处</h4>{sources(block.sourceIds)}</section>; })}</div> : <><h4>教材出处</h4>{sources(entry.sourceIds)}</>}{content.books.filter(book => entry.sourceIds.some(id => content.sources.some(s => s.id === id && s.bookId === book.id)) && !entry.textbookContents?.some(block => block.bookId === book.id)).map(book => <p className="textbook-pending muted" key={book.id}>{book.title}：已有教材出处，内容待按教材整理。</p>)}{requiredMissing.length > 0 && <p className="textbook-pending warning">备份所需内容包尚未齐备：{requiredMissing.map(pack => pack.title || pack.id).join("、")}。补装后可查看其内容；当前词条是否存在对应内容仍需核查。</p>}<p className="textbook-pending muted">{entry.textbookContents?.length ? '以上分区分别保留各教材的内容与校对状态；未显示的教材关联尚待核查，不表示原书未收录。' : '本词条尚未按教材整理，现有页码标注不代表已完成两套教材内容联动。'}</p><h4>我的笔记</h4><textarea aria-label="我的笔记" key={entry.id} defaultValue={profile.notes[entry.id] || ''} placeholder="写下你的联想、理解或易错点…" onBlur={e => run(() => saveNote(entry.id,e.target.value),'笔记已保存')}/><small className="muted">离开输入框时自动保存</small></div></Modal>}
-    {reviewing && currentSession && <Modal title="专注复习" onClose={() => setReviewing(false)}>{reviewEntry && reviewEntry.status === 'verified' ? <div className="review-card"><div className="section-heading"><span className="muted">{(currentSession?.index || 0)+1} / {currentSession?.entryIds.length}</span><span className="badge">{currentSession.minutes} 分钟预算</span></div>{currentSession.planned && <div className="session-plan">本轮安排：复习 {currentSession.planned.reviewCount} 张 · 新学 {currentSession.planned.newCount} 张<br/><span>预计 {formatDuration(currentSession.planned.estimatedSeconds)}，不计时，不强制结束</span></div>}<div className="progress-track"><i style={{width:`${((currentSession?.index || 0)/(currentSession?.entryIds.length || 1))*100}%`}}/></div><p className="eyebrow">试着回忆它的意思</p><h2 lang="ja">{reviewEntry.term}</h2>{revealed ? <><p className="reading">{reviewEntry.reading}</p><h3>{reviewEntry.meaning}</h3><p>{reviewEntry.explanation}</p><button className="text-button" onClick={() => run(() => speak(reviewEntry.term))}><Volume2 size={17}/>听一听</button><p className="muted">这次回忆感觉如何？</p><div className="rating-grid">{(['忘记','困难','记得','轻松'] as const).map((r,i) => <button key={r} disabled={busy} className={`rating rating-${i}`} onClick={() => run(async () => {await rateCard(reviewEntry.id,(i+1) as 1|2|3|4); setRevealed(false);})}>{r}</button>)}</div></> : <><p className="muted">先在心里说出答案，再揭晓。</p><button className="primary reveal" onClick={() => setRevealed(true)}>揭晓答案</button></>}<button className="secondary mastered-review" disabled={busy} onClick={() => markMastered(reviewEntry.id,true)}><Check size={17}/>已掌握，不再复习</button><button className="text-button finish" onClick={() => run(async () => {await endSession(); setReviewing(false);})}>结束本次学习</button></div> : currentSession.entryIds.length === 0 ? <Empty title="本轮没有安排卡片" text="返回首页查看当前可安排的任务；空队列不计作完成。"/> : currentSession && currentSession.index < currentSession.entryIds.length ? <MissingStudyContent onClose={() => setReviewing(false)} onImport={() => {setReviewing(false);setTab('me');setMyView('data');}}/> : <div className="session-done"><Flower2 size={48}/><h2>这一小步，完成了。</h2><p>让记忆休息一下，下次再见。</p><button className="primary" onClick={() => run(async () => {await endSession(); setReviewing(false);})}>回到自习室 <Check size={18}/></button></div>}</Modal>}
-    {showQuiz && <Modal title="练习一下" onClose={closeQuiz}>{quiz && quiz.status === 'verified' ? <div className="quiz"><span className="eyebrow">{quizIndex+1} / {(quizSession?.quizIds.length || 0)} · {quiz.type === 'choice' ? '选择题' : '填空题'}</span>{quiz.supplemental && <p className="muted">补充练习 · 答案已校对</p>}<h2 lang="ja">{quiz.prompt}</h2>{quiz.type === 'choice' ? <div className="quiz-options">{quiz.options?.map((o,i) => <button key={i} disabled={result !== null} className={answer === o ? 'chosen' : ''} onClick={() => chooseAnswer(o)}><span>{String.fromCharCode(65+i)}</span>{o}</button>)}</div> : <input aria-label="填写答案" className="cloze-input" value={answer} disabled={result !== null} placeholder="输入你的答案" onChange={e => setAnswer(e.target.value)}/>} {result === null ? <button className="primary" disabled={!answer.trim() || busy} onClick={() => { cancelDraftWrite(); run(async () => { await submitAnswer(quiz.id,answer); sessionStorage.removeItem(draftKey); }); }}>检查答案 <Check size={17}/></button> : <><div className={`answer-result ${result ? 'correct' : ''}`}><strong>{result ? '答对了，记得很清楚。' : '再看一眼，下一次会更熟悉。'}</strong><p>答案：{quiz.answers.join(' / ')}</p><p>{quiz.explanation}</p></div><button className="primary" disabled={busy} onClick={() => { cancelDraftWrite(); run(() => updateQuizSession({index:quizIndex+1,answer:'',result:null})); }}>下一题 <ArrowRight size={17}/></button></>}{sources(quiz.sourceIds)}</div> : quizSession && quizIndex < quizSession.quizIds.length ? <MissingStudyContent onClose={() => setShowQuiz(false)} onImport={() => {setShowQuiz(false);setTab('me');setMyView('data');}}/> : <div className="session-done"><Check size={40}/><h2>{(quizSession?.quizIds.length || 0) ? '练习完成' : '暂无可自动评分的题目'}</h2><p>{(quizSession?.quizIds.length || 0) ? '答题结果已保存，错题可以随时重练。' : '仅已核对题目和答案会进入练习。'}</p><button className="primary" onClick={() => { cancelDraftWrite(); run(async () => {await endQuizSession();setShowQuiz(false);}); }}>返回学习</button></div>}</Modal>}
+    {bookSection && <Modal title={bookSection.bookId === SHOGAKUKAN_BOOK_ID ? '词典附录' : '教材栏目'} onClose={() => setBookSectionId('')}><article className="reading-paper book-section-reading"><div className="section-heading"><h2>{bookSection.title}</h2><button className="icon-button" aria-label="朗读教材栏目" onClick={() => run(() => speak(bookSection.text))}><Volume2 size={20}/></button></div><p className="muted">{content.books.find(b => b.id === bookSection.bookId)?.title} · {labels[bookSection.status]}</p><div className="reading-text" lang="ja">{richText(bookSection.text)}</div>{sources(bookSection.sourceIds)}</article></Modal>}
+    {entry && <Modal title="知识手记" onClose={goBack}>
+      <div className="entry-detail">
+        {entryHeading(entry)}
+        <h2 lang="ja">{entry.term}<button className="icon-button" aria-label="朗读词语" onClick={() => run(() => speak(entry.term))}><Volume2 size={22}/></button></h2>
+        {entry.reading && <div className="reading">{entry.reading}</div>}
+        <div className="detail-mastery">
+          <span className={masteredIds.has(entry.id) ? 'mastery-state' : 'muted'}>{masteredIds.has(entry.id) ? '已掌握 · 不再参与复习' : '未标记掌握'}</span>
+          <button className="secondary" disabled={busy} onClick={() => markMastered(entry.id,!masteredIds.has(entry.id))}>{masteredIds.has(entry.id) ? '撤销已掌握' : '标为已掌握'}</button>
+        </div>
+        {entryContent(entry)}
+        <h4>我的笔记</h4>
+        <textarea aria-label="我的笔记" key={entry.id} defaultValue={profile.notes[entry.id] || ''} placeholder="写下你的联想、理解或易错点…" onBlur={e => run(() => saveNote(entry.id,e.target.value),'笔记已保存')}/>
+        <small className="muted">离开输入框时自动保存</small>
+      </div>
+    </Modal>}
+    {reviewing && currentSession && <Modal key={currentSession.index} title="专注复习" onClose={() => setReviewing(false)}
+      footer={revealed && reviewEntry?.status === 'verified' && <div className="review-feedback">
+        <p className="muted">这次回忆感觉如何？</p>
+        <div className="rating-grid">{(['忘记','困难','记得','轻松'] as const).map((rating, index) => <button key={rating} disabled={busy} className={`rating rating-${index}`} onClick={() => run(async () => { await rateCard(reviewEntry.id,(index+1) as 1|2|3|4); setRevealed(false); })}>{rating}</button>)}</div>
+      </div>}
+    >{reviewEntry?.status === 'verified' ? <div className="review-card">
+      <div className="section-heading"><span className="muted">{currentSession.index + 1} / {currentSession.entryIds.length}</span><span className="badge">{currentSession.minutes} 分钟预算</span></div>
+      {currentSession.planned && <div className="session-plan">本轮安排：复习 {currentSession.planned.reviewCount} 张 · 新学 {currentSession.planned.newCount} 张<br/><span>预计 {formatDuration(currentSession.planned.estimatedSeconds)}，不计时，不强制结束</span></div>}
+      <div className="progress-track"><i style={{width:`${(currentSession.index + 1) / currentSession.entryIds.length * 100}%`}}/></div>
+      <p className="eyebrow">试着回忆它的意思</p>
+      <h2 lang="ja">{reviewEntry.term}</h2>
+      {reviewEntry.type === 'vocabulary' && <div className="review-example">
+        {reviewExample ? <>
+          <p lang="ja">{reviewExample.japanese}</p>
+          {revealed && reviewExample.chinese && <p className="muted">{reviewExample.chinese}</p>}
+        </> : <p className="muted">暂无对应教材例句</p>}
+      </div>}
+      {revealed ? <>
+        {reviewEntry.reading && <p className="reading" lang="ja">{reviewEntry.reading}</p>}
+        <button className="text-button" onClick={() => run(() => speak(reviewEntry.term))}><Volume2 size={17}/>听一听</button>
+        <div className="entry-detail review-answer">
+          {entryHeading(reviewEntry)}
+          {entryContent(reviewEntry)}
+          {profile.notes[reviewEntry.id] && <><h4>我的笔记</h4><p className="detail-explanation">{profile.notes[reviewEntry.id]}</p></>}
+        </div>
+      </> : <>
+        <p className="muted">先在心里说出答案，再揭晓。</p>
+        <button className="primary reveal" onClick={() => setRevealed(true)}>揭晓答案</button>
+      </>}
+      <button className="secondary mastered-review" disabled={busy} onClick={() => markMastered(reviewEntry.id,true)}><Check size={17}/>已掌握，不再复习</button>
+      <button className="text-button finish" onClick={() => run(async () => { await endSession(); setReviewing(false); })}>结束本次学习</button>
+    </div> : currentSession.entryIds.length === 0 ? <Empty title="本轮没有安排卡片" text="返回首页查看当前可安排的任务；空队列不计作完成。"/> : currentSession.index < currentSession.entryIds.length ? <MissingStudyContent onClose={() => setReviewing(false)} onImport={() => {setReviewing(false);setTab('me');setMyView('data');}}/> : <div className="session-done"><Flower2 size={48}/><h2>这一小步，完成了。</h2><p>让记忆休息一下，下次再见。</p><button className="primary" onClick={() => run(async () => {await endSession(); setReviewing(false);})}>回到自习室 <Check size={18}/></button></div>}</Modal>}
+    {showQuiz && <Modal title="练习一下" onClose={closeQuiz}>{quiz && quiz.status === 'verified' ? <div className="quiz"><span className="eyebrow">{quizIndex+1} / {(quizSession?.quizIds.length || 0)} · {quiz.type === 'choice' ? '选择题' : '填空题'}</span>{quiz.supplemental && <p className="muted">补充练习 · 答案已校对</p>}<h2 lang="ja">{quiz.prompt}</h2>{quiz.type === 'choice' ? <div className="quiz-options">{quiz.options?.map((o,i) => <button key={i} disabled={result !== null} className={answer === o ? 'chosen' : ''} onClick={() => chooseAnswer(o)}><span>{String.fromCharCode(65+i)}</span>{o}</button>)}</div> : <input key={quizKey} ref={answerInput} aria-label="填写答案" className="cloze-input" defaultValue={answer}
+      disabled={result !== null} placeholder="输入你的答案" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+      onCompositionStart={() => { cancelDraftWrite(); setComposingAnswer(true); }}
+      onCompositionEnd={e => { setComposingAnswer(false); setAnswer(e.currentTarget.value); }}
+      onChange={e => {
+        if (!composingAnswer && !(e.nativeEvent as InputEvent).isComposing) setAnswer(e.currentTarget.value);
+      }}/>} {result === null ? <button className="primary" disabled={composingAnswer || !answer.trim() || busy} onClick={() => { cancelDraftWrite(); run(async () => { await submitAnswer(quiz.id,answer); sessionStorage.removeItem(draftKey); }); }}>检查答案 <Check size={17}/></button> : <><div className={`answer-result ${result ? 'correct' : ''}`}><strong>{result ? '答对了，记得很清楚。' : '再看一眼，下一次会更熟悉。'}</strong><p>答案：{quiz.answers.join(' / ')}</p>{quiz.explanation && <p>{quiz.explanation}</p>}</div><button className="primary" disabled={busy} onClick={() => { cancelDraftWrite(); run(() => updateQuizSession({index:quizIndex+1,answer:'',result:null})); }}>下一题 <ArrowRight size={17}/></button></>}{sources(quiz.sourceIds)}</div> : quizSession && quizIndex < quizSession.quizIds.length ? <MissingStudyContent onClose={() => setShowQuiz(false)} onImport={() => {setShowQuiz(false);setTab('me');setMyView('data');}}/> : <div className="session-done"><Check size={40}/><h2>{(quizSession?.quizIds.length || 0) ? '练习完成' : '暂无可自动评分的题目'}</h2><p>{(quizSession?.quizIds.length || 0) ? '答题结果已保存，错题可以随时重练。' : '仅已核对题目和答案会进入练习。'}</p><button className="primary" onClick={() => { cancelDraftWrite(); run(async () => {await endQuizSession();setShowQuiz(false);}); }}>返回学习</button></div>}</Modal>}
     {restoreFile && <Modal title="覆盖恢复学习记录" onClose={() => setRestoreFile(null)}><p>将从「{restoreFile.name}」恢复记录，覆盖此设备的进度、收藏、笔记及复习状态。当前数据会先保存为可回滚快照。</p><div className="button-row"><button className="secondary" onClick={() => setRestoreFile(null)}>取消</button><button className="primary" disabled={busy} onClick={() => run(async () => {const r=await restoreBackup(restoreFile); setMissing(r.missingPacks); setRestoreFile(null); notify(r.missingPacks.length ? '记录已恢复，请补装缺少的内容包' : '学习记录已恢复');})}>确认覆盖恢复</button></div></Modal>}
     {toast && <div className="toast" role="status">{toast}<button className="icon-button" aria-label="关闭提示" onClick={() => setToast('')}><X size={17}/></button></div>}
     {busy && <div className="busy-indicator" role="status">正在处理，请稍候…</div>}
@@ -242,13 +371,14 @@ function searchSnippet(text: string, query: string) {
 }
 function PageHeading({eyebrow,title,text}:{eyebrow:string;title:string;text:string}) { return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{text}</p></div></div>; }
 function Empty({title,text}:{title:string;text:string}) { return <div className="empty"><BookOpen size={30} strokeWidth={1.3}/><h3>{title}</h3><p>{text}</p></div>; }
-function Modal({title,onClose,children,wide=false}:{title:string;onClose:()=>void;children:ReactNode;wide?:boolean}) {
+function Modal({title,onClose,children,footer,wide=false}:{title:string;onClose:()=>void;children:ReactNode;footer?:ReactNode;wide?:boolean}) {
   const node = useRef<HTMLElement>(null);
   const close = useRef(onClose); close.current = onClose;
   useEffect(() => {
     const old=document.body.style.overflow; const previous=document.activeElement as HTMLElement | null;
     document.body.style.overflow='hidden'; node.current?.focus();
     const keyboard=(e:KeyboardEvent)=>{
+      if(e.isComposing) return;
       if(e.key==='Escape'){e.stopImmediatePropagation();close.current();}
       if(e.key==='Tab'){
         const items=Array.from(node.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]') || []).filter(el => el.offsetParent !== null);
@@ -260,8 +390,8 @@ function Modal({title,onClose,children,wide=false}:{title:string;onClose:()=>voi
     };
     node.current?.addEventListener('keydown',keyboard);
     const dialog=node.current;
-    return()=>{document.body.style.overflow=old;dialog?.removeEventListener('keydown',keyboard);previous?.focus();};
+    return()=>{document.body.style.overflow=old;dialog?.removeEventListener('keydown',keyboard);previous?.focus({ preventScroll: true });};
   },[]);
-  return <div className="modal-overlay" onClick={onClose}><section ref={node} tabIndex={-1} className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} onClick={e => e.stopPropagation()}><header><span>{title}</span><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={22}/></button></header><div className="modal-body">{children}</div></section></div>;
+  return <div className="modal-overlay" onClick={onClose}><section ref={node} tabIndex={-1} className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} onClick={e => e.stopPropagation()}><header><span>{title}</span><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={22}/></button></header><div className="modal-body">{children}</div>{footer}</section></div>;
 }
 
