@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   completeLesson, db, exportBackup, importContentPack, initialProfile, rateCard, readLibrary, restoreBackup, saveNote,
   satisfiesPack, seedBundledPack, setEntryMastered, setLessonProgress, sha256, SHOGAKUKAN_BOOK_ID, startQuizSession,
-  startSession, submitAnswer, toggleFavorite, undoRestore, updateQuizSession,
+  startSession, submitAnswer, toggleFavorite, undoRestore, updateQuizSession, updateSettings,
 } from '../app/src/store';
 import type { ContentDataset, PackManifest } from '../app/src/types';
 
@@ -314,6 +314,7 @@ it('restores a backup without its content pack, rejects a bad checksum and suppo
   await setLessonProgress(lessonId, 3, false);
   await startSession(3, ['student']);
   await rateCard('student', 4);
+  await updateSettings({ theme: 'dark' });
   const original = (await readLibrary()).profile;
   const backup = await exportBackup();
   await db.delete();
@@ -329,5 +330,14 @@ it('restores a backup without its content pack, rejects a bad checksum and suppo
   await expect(restoreBackup(new Blob([new Uint8Array(zipSync(files))]))).rejects.toThrow('备份校验失败');
   expect((await readLibrary()).profile).toEqual(restored);
   await undoRestore();
-  expect((await readLibrary()).profile.notes).toEqual({ teacher: '恢复前笔记' });
+  const undone = (await readLibrary()).profile;
+  expect(undone.notes).toEqual({ teacher: '恢复前笔记' });
+  expect(undone.settings.theme).toBe('system');
+
+  const legacyBackup = JSON.parse(strFromU8(files['backup.json']));
+  delete legacyBackup.profile.settings.theme;
+  files['backup.json'] = strToU8(JSON.stringify(legacyBackup));
+  files['checksum.txt'] = strToU8(await sha256(files['backup.json']));
+  await restoreBackup(new Blob([new Uint8Array(zipSync(files))]));
+  expect((await readLibrary()).profile.settings.theme).toBe('system');
 });

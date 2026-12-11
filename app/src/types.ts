@@ -27,8 +27,9 @@ export interface StudySession {
   entryIds: string[]; index: number; minutes: number; startedAt: string; completed: number;
   planned?: { reviewCount: number; newCount: number; estimatedSeconds: number };
 }
+export type ThemePreference = 'light' | 'dark' | 'system';
 export interface Profile {
-  settings: { dailyNewLimit: number; defaultMinutes: number; targetLevel: string; startLessonId?: string; furigana: boolean };
+  settings: { dailyNewLimit: number; defaultMinutes: number; targetLevel: string; startLessonId?: string; furigana: boolean; theme: ThemePreference };
   favorites: string[]; notes: Record<string, string>; lessonProgress: Record<string, { section: number; completed: boolean }>;
   cards: ReviewCard[]; reviews: ReviewEvent[]; answers: AnswerEvent[]; session: StudySession | null;
   masteredEntryIds?: string[];

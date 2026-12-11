@@ -1,14 +1,14 @@
 {
   "versions": {
-    "red": "1.0.1",
-    "blue": "1.0.1",
-    "beginner-1": "1.0.1",
-    "beginner-2": "1.0.1",
-    "intermediate-1": "1.0.1",
-    "intermediate-2": "1.0.1",
-    "advanced-1": "1.0.1",
-    "advanced-2": "1.0.1",
-    "shogakukan": "1.0.1"
+    "red": "1.0.2",
+    "blue": "1.0.2",
+    "beginner-1": "1.0.2",
+    "beginner-2": "1.0.2",
+    "intermediate-1": "1.0.2",
+    "intermediate-2": "1.0.2",
+    "advanced-1": "1.0.2",
+    "advanced-2": "1.0.2",
+    "shogakukan": "1.0.2"
   },
   "memberOrder": [
     "beginner-1-lesson-01",

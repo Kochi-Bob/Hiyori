@@ -19,3 +19,121 @@
 .review-feedback { position: sticky; bottom: 0; z-index: 1; padding: 10px 20px 14px; border-top: 1px solid #e0e6d6; background: #fafaf4; text-align: center; }
 .review-feedback p { margin: 0; font-size: 13px; }
 .review-feedback .rating-grid { margin-top: 8px; }
+
+:root { color-scheme: light; }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --dark-background: #171f1b;
+  --dark-navigation: #1d2721;
+  --dark-surface: #222d26;
+  --dark-raised: #2c3a30;
+  --dark-text: #e5ede2;
+  --dark-muted: #acbca9;
+  --dark-accent: #bed7b4;
+  --dark-border: #3e4e42;
+  --dark-control-border: #627765;
+  --line: var(--dark-border);
+  background: var(--dark-background);
+  color: var(--dark-text);
+}
+
+[data-theme="dark"] :is(.sidebar, .bottom-nav) {
+  background: var(--dark-navigation);
+  border-color: var(--dark-border);
+}
+
+[data-theme="dark"] :is(
+  .stat, .continue-card, .reading-paper, .panel, .search-box, .body-hits > button,
+  .modal, .modal > header, .review-feedback, .quiz-options button
+) {
+  background: var(--dark-surface);
+  border-color: var(--dark-border);
+}
+
+[data-theme="dark"] :is(
+  .topbar, .page-footer, .lesson-list, .lesson-list > button, .section-tabs,
+  .entry-list, .entry-row, .entry-result, .settings-panel label, .pack, .mistake,
+  .example, .detail-mastery
+) { border-color: var(--dark-border); }
+
+[data-theme="dark"] :is(
+  .brand small, .nav-label, .sidebar nav button, .sidebar-foot, .sidebar-foot p,
+  .topbar, .bottom-nav button, .eyebrow, .page-heading p, .date-block small, .stat > span,
+  .stat > strong small, .stat p, .continue-card p, .gentle-note, .gentle-note p,
+  .gentle-note small, .page-footer, .book-card small, .book-number, .lesson-list small,
+  .lesson-info, .section-tabs button, .entry-row small, .entry-row .entry-meaning,
+  .entry-row svg, .muted, .empty, .voice-note, .voice-note small, .pack small,
+  .modal > header, .reading, .detail-explanation, .example small, .review-card > p:not(.eyebrow),
+  .session-done p, .session-plan > span, .path-switch button, .study-path label,
+  .study-path small, .body-hits p
+) { color: var(--dark-muted); }
+
+[data-theme="dark"] :is(
+  .date-block, .text-button, .lesson-number, .empty h3, .icon-button, .entry-detail h4,
+  .mastery-state, .session-done, .session-done h2
+) { color: var(--dark-accent); }
+
+[data-theme="dark"] :is(.brand-mark, .inline-term) { border-color: var(--dark-accent); }
+[data-theme="dark"] :is(.nav-dot, .offline-dot, .progress-track i) { background: #96bb8d; }
+[data-theme="dark"] .sidebar nav button.active { background: #354a3b; color: var(--dark-accent); }
+[data-theme="dark"] .bottom-nav button.active { color: var(--dark-accent); }
+[data-theme="dark"] .section-tabs button.active { border-color: #96bb8d; color: var(--dark-accent); }
+
+[data-theme="dark"] :is(
+  .secondary, .circle-arrow, .badge, .sources span, .sources button, .review-example,
+  .session-plan, .path-switch, .mastery-shortcut, .busy-indicator, .quiz-options button > span,
+  .icon-button:hover, .inline-term:hover
+) {
+  background: var(--dark-raised);
+  color: var(--dark-accent);
+  border-color: var(--dark-control-border);
+}
+
+[data-theme="dark"] .mastery-shortcut.is-mastered {
+  background: var(--dark-surface);
+  color: var(--dark-muted);
+}
+
+[data-theme="dark"] .path-switch button.selected { background: #405849; color: var(--dark-text); }
+[data-theme="dark"] .primary { background: #b4d0a9; color: #1a2b20; }
+[data-theme="dark"] .primary.light { background: #c7d9bd; }
+[data-theme="dark"] :is(.book-card, .book-mini) { background: #323e2e; border-color: var(--dark-border); }
+[data-theme="dark"] .book-card.color-1 { background: #293d34; }
+[data-theme="dark"] .book-card.color-2 { background: #403831; }
+[data-theme="dark"] .book-card.color-3 { background: #2c3940; }
+[data-theme="dark"] .book-card.selected { border-color: #96bb8d; box-shadow: 0 0 0 1px #96bb8d; }
+
+[data-theme="dark"] :is(select, input[type="number"], .entry-detail textarea, .cloze-input) {
+  background: var(--dark-background);
+  color: var(--dark-text);
+  border-color: var(--dark-control-border);
+}
+
+[data-theme="dark"] :is(.reading-text, .search-box input) { color: var(--dark-text); }
+[data-theme="dark"] .search-box input::placeholder { color: var(--dark-muted); }
+[data-theme="dark"] .settings-panel input[type="checkbox"] { accent-color: var(--dark-accent); }
+[data-theme="dark"] .search-box { color: var(--dark-muted); }
+[data-theme="dark"] :is(button, a, input, select, textarea):focus-visible { outline-color: var(--dark-accent); }
+
+[data-theme="dark"] .hero { background: #293f34; }
+[data-theme="dark"] .art-card { background: #394f40; color: var(--dark-text); box-shadow: 12px 17px 0 #101c1459; }
+[data-theme="dark"] :is(.art-card span, .art-card small) { color: var(--dark-muted); }
+[data-theme="dark"] .art-card hr { border-color: #667e68; }
+[data-theme="dark"] :is(.loading, .study-plan > small) { color: var(--dark-accent); }
+
+[data-theme="dark"] .modal-overlay { background: #0b120ecc; }
+[data-theme="dark"] .modal { box-shadow: 0 24px 80px #0006; }
+[data-theme="dark"] .progress-track { background: var(--dark-raised); }
+[data-theme="dark"] .rating,
+[data-theme="dark"] .answer-result.correct,
+[data-theme="dark"] .quiz-options .chosen {
+  background: #334d3a;
+  color: #ccdfbe;
+  border-color: #96bb8d;
+}
+[data-theme="dark"] :is(.rating-0, .answer-result, .warning) { background: #433329; color: #f0caac; }
+[data-theme="dark"] .rating-1 { background: #3e3c28; color: #e4dba5; }
+[data-theme="dark"] .rating-3 { background: #2d4a43; color: #c4e2d8; }
+[data-theme="dark"] :is(.favorited, .missing-content .text-button) { color: #e8ca8e; }
+[data-theme="dark"] .toast { background: #30473a; color: var(--dark-text); box-shadow: 0 8px 25px #0006; }

@@ -12,6 +12,58 @@ test.beforeEach(async ({ context, baseURL }) => {
     : route.abort());
 });
 
+test('switches appearance, follows system changes and remembers a manual choice', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/');
+
+  const root = page.locator('html');
+  const nav = page.locator('.bottom-nav');
+  const openSettings = () => nav.getByRole('button', { name: '我的', exact: true }).click();
+  const theme = page.getByRole('combobox', { name: '外观模式' });
+  await openSettings();
+  await expect(theme).toHaveValue('system');
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+  await expect(nav).toHaveCSS('background-color', 'rgb(29, 39, 33)');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveCSS('color-scheme', 'light');
+
+  await theme.selectOption({ label: '黑夜模式' });
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+  await page.reload();
+  await openSettings();
+  await expect(theme).toHaveValue('dark');
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+
+  await theme.selectOption({ label: '白天模式' });
+  await expect(root).toHaveCSS('color-scheme', 'light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(theme).toHaveValue('light');
+  await expect(root).toHaveCSS('color-scheme', 'light');
+  await theme.selectOption({ label: '跟随系统' });
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+
+  await nav.getByRole('button', { name: '知识检索' }).click();
+  await page.getByRole('textbox', { name: '搜索词汇或语法' }).fill('学生');
+  await page.getByRole('button', { name: /^学生 がくせい / }).click();
+  const detail = page.getByRole('dialog', { name: '知识手记' });
+  await expect(detail).toHaveCSS('background-color', 'rgb(34, 45, 38)');
+  await expect(detail.getByRole('textbox', { name: '我的笔记' })).toHaveCSS('background-color', 'rgb(23, 31, 27)');
+  await detail.getByRole('button', { name: '关闭' }).click();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const desktopNav = page.locator('.sidebar nav');
+  await desktopNav.getByRole('button', { name: '今日学习' }).click();
+  await page.getByRole('button', { name: /^日本語 01 .*第 1 课/ }).click();
+  await expect(page.locator('.reading-paper')).toHaveCSS('background-color', 'rgb(34, 45, 38)');
+  await desktopNav.getByRole('button', { name: '今日学习' }).click();
+  await page.getByRole('button', { name: '开始今日复习' }).click();
+  const review = page.getByRole('dialog', { name: '专注复习' });
+  await review.getByRole('button', { name: '揭晓答案' }).click();
+  await expect(review.locator('.review-feedback')).toHaveCSS('background-color', 'rgb(34, 45, 38)');
+  await expect(review.getByRole('button', { name: '忘记', exact: true })).toHaveCSS('background-color', 'rgb(67, 51, 41)');
+});
+
 test('lets an IME finish composing a lesson answer before saving or checking it', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /^日本語 01 .*第 1 课/ }).click();

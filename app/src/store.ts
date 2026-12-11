@@ -9,7 +9,7 @@ const emptyContent = (): ContentDataset => ({ books: [], entries: [], lessons: [
 export const SHOGAKUKAN_BOOK_ID = 'shogakukan';
 type DatasetRow = { id: string; data: ContentDataset[] };
 export const initialProfile = (): Profile => ({
-  settings: { dailyNewLimit: 10, defaultMinutes: 5, targetLevel: 'N4', furigana: true },
+  settings: { dailyNewLimit: 10, defaultMinutes: 5, targetLevel: 'N4', furigana: true, theme: 'system' },
   favorites: [], notes: {}, lessonProgress: {}, cards: [], reviews: [], answers: [], session: null, masteredEntryIds: [], quizSession: null, requiredPacks: [],
 });
 
@@ -39,6 +39,7 @@ function assert(ok: unknown, message: string): asserts ok { if (!ok) throw new E
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const nonempty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(nonempty);
+const isThemePreference = (value: unknown) => value === 'light' || value === 'dark' || value === 'system';
 const safePath = (p: unknown): p is string => typeof p === 'string' && p.length > 0 && !p.includes('\\') && !p.startsWith('/') && !p.includes(':') && p.split('/').every(x => x !== '..' && x !== '.' && x !== '');
 export function normalizeSearch(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60)).replace(/\s+/g, '');
@@ -46,6 +47,7 @@ export function normalizeSearch(text: string): string {
 function hydrateProfile(profile: Profile): Profile {
   return {
     ...profile,
+    settings: { ...profile.settings, theme: profile.settings.theme ?? 'system' },
     notes: { ...profile.notes },
     masteredEntryIds: profile.masteredEntryIds || [],
     cards: profile.cards.map(row => ({
@@ -155,6 +157,7 @@ export async function updateSettings(patch: Partial<Profile['settings']>) {
   await editProfile(p => {
     if (patch.dailyNewLimit !== undefined) assert(Number.isInteger(patch.dailyNewLimit) && patch.dailyNewLimit >= 0 && patch.dailyNewLimit <= 100, '每日新卡数量须为 0–100');
     if (patch.defaultMinutes !== undefined) assert([3, 5, 10].includes(patch.defaultMinutes), '学习时长须为 3、5 或 10 分钟');
+    if (patch.theme !== undefined) assert(isThemePreference(patch.theme), '外观模式无效');
     p.settings = { ...p.settings, ...patch };
   });
 }
@@ -446,6 +449,7 @@ export async function importContentPack(file: Blob, expected?: { id: string; ver
 
 function validateProfile(v: unknown): asserts v is Profile {
   assert(isObject(v) && isObject(v.settings) && Number.isInteger(v.settings.dailyNewLimit) && Number(v.settings.dailyNewLimit) >= 0 && Number(v.settings.dailyNewLimit) <= 100 && [3, 5, 10].includes(Number(v.settings.defaultMinutes)) && nonempty(v.settings.targetLevel) && typeof v.settings.furigana === 'boolean', '备份设置无效');
+  if (v.settings.theme !== undefined) assert(isThemePreference(v.settings.theme), '备份外观模式无效');
   assert(strings(v.favorites) && isObject(v.notes) && Object.values(v.notes).every(x => typeof x === 'string') && isObject(v.lessonProgress), '备份收藏、笔记或进度无效');
   if (v.masteredEntryIds !== undefined) assert(strings(v.masteredEntryIds) && new Set(v.masteredEntryIds).size === v.masteredEntryIds.length, '备份已掌握条目无效');
   for (const row of Object.values(v.lessonProgress)) assert(isObject(row) && Number.isInteger(row.section) && Number(row.section) >= 0 && typeof row.completed === 'boolean', '备份课次进度无效');
